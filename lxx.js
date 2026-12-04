@@ -22,18 +22,20 @@ window.createLXX=function(api){
     return JSON.parse(text);
   }
   function ready(){return pending||(pending=(async()=>{
-    manifest=await get(PACK_MANIFEST);lex=await get(manifest.lexicon);plus=await get(PLUS_MANIFEST);
+    manifest=C.canonicalManifest(await get(PACK_MANIFEST));lex=await get(manifest.lexicon);plus=await get(PLUS_MANIFEST);
     if(plus.base_lexicon!==manifest.lexicon)throw Error('Greek dictionary versions do not match. Reload while online.');
     C.supplement(lex,await get(plus.dictionary));englishManifest=await get(ENGLISH_MANIFEST).catch(()=>({books:{},unavailable:true}));return manifest;
   })().catch(e=>{pending=null;throw e;}));}
   function book(id){return manifest.books.find(b=>b.id===id);}
-  async function data(id){if(loaded.has(id))return loaded.get(id);const b=book(id);if(!b)throw Error('Unknown Greek book.');const d=await get(b.file);d.extra=plus.books[id]?await get(plus.books[id]):{links:{},reviewed:{},brenton:{}};d.byref=new Map(d.verses.map(v=>[v[0],v[1]]));
+  async function data(id){if(loaded.has(id))return loaded.get(id);const b=book(id);if(!b)throw Error('Unknown Greek book.');const d=await get(b.file);d.extra=plus.books[id]?await get(plus.books[id]):{links:{},reviewed:{},brenton:{}};d.verses=d.verses.filter(([r])=>C.canonicalVerse(id,r));d.byref=new Map(d.verses.map(v=>[v[0],v[1]]));if(id==='esther-greek'&&d.byref.has('1:1s'))d.mapping['1:1s']={refs:['Esth 1:1'],method:'canonical correspondence'};
     const en=englishManifest.books[id];d.englishUnavailable=!!englishManifest.unavailable;
     if(en){try{if(en.base_file!==b.file)throw Error('English source and Greek text versions differ.');const source=await get(en.file);if(source.base_file!==b.file)throw Error('English source and Greek text versions differ.');d.english=source;}catch(e){d.englishUnavailable=true;}}
     if(!d.englishUnavailable)loaded.set(id,d);else if(englishManifest.unavailable)pending=null;return d;}
   const key=(b,r)=>b+' '+r;
   function split(k){const m=String(k||'').match(/^(.*) (\d+:\d+[a-z]*)$/);return m?{book:m[1],ref:m[2]}:current;}
-  function name(b,r){return book(b).name+' '+r;}
+  function name(b,r){const a=C.publicRef(b,r);return (a.book==='ezra'?'Ezra':a.book==='nehemiah'?'Nehemiah':book(b).name)+' '+a.ref;}
+  function route(b,r){const a=C.publicRef(b,r);return '#lxx/'+a.book+'/'+encodeURIComponent(a.ref);}
+  function reversePairs(ref){const pairs=(reverse[ref]||[]).filter(([b,r])=>!!book(b)&&C.canonicalVerse(b,r));return ref==='Esth 1:1'&&book('esther-greek')&&!pairs.some(([b,r])=>b==='esther-greek'&&r==='1:1s')?[...pairs,['esther-greek','1:1s']]:pairs;}
   function lxxName(b,r){return 'LXX '+name(b,r);}
   function activate(){active=true;save();}
   function deactivate(){active=false;current=null;operation++;seq++;save();}
@@ -43,7 +45,7 @@ window.createLXX=function(api){
   function fail(e){state('none');$('out').innerHTML=`<div class="msg">${esc(e.message||String(e))}</div><a class="link" data-lxx-action="menu">Greek Old Testament options</a>`;}
   const run=fn=>Promise.resolve().then(fn).catch(fail);
   function text(tokens){return tokens.map(t=>t[0]).join(' ');}
-  function refLink(b,r,label){return `<a class="li" href="#lxx/${b}/${encodeURIComponent(r)}" data-lxx-book="${esc(b)}" data-lxx-ref="${esc(r)}"><span class="t">${esc(label||name(b,r))}</span></a>`;}
+  function refLink(b,r,label){return `<a class="li" href="${route(b,r)}" data-lxx-book="${esc(b)}" data-lxx-ref="${esc(r)}"><span class="t">${esc(label||name(b,r))}</span></a>`;}
   function words(tokens,interlinear,reviewed){return `<div class="${interlinear?'il':'vt'} lxxwords" dir="ltr">`+tokens.map((t,i)=>`<span class="w" data-lxx-word="${i}"><span class="o">${esc(t[0])}</span>${interlinear?`<span class="g">${esc(reviewed&&reviewed[i]||lex.lemmas[t[1]].short||lex.lemmas[t[1]].gloss||'—')}</span>`:''}</span>`).join(' ')+`</div>`;}
   function matchingEnglish(d,ref,tokens){const a=d.english&&d.english.verses[ref];return a&&a.length===tokens.length&&a.some(x=>x[1])&&a.every((x,i)=>C.surfaceKey(x[0])===C.surfaceKey(tokens[i][0]))?a:null;}
   const draftLabel='Literal English draft · awaiting further review';
@@ -58,7 +60,7 @@ window.createLXX=function(api){
     const reviewed=d.extra.reviewed[p.ref],english=matchingEnglish(d,p.ref,tokens);
     const displayOrder=english&&C.validOrder((d.english.orders||{})[p.ref],tokens.length);
     current={...p,tokens,reviewed,english,englishSource:d.english,displayOrder};state('verse',key(p.book,p.ref));
-    if(!noPush)push(p,'#lxx/'+p.book+'/'+encodeURIComponent(p.ref));
+    if(!noPush)push(p,route(p.book,p.ref));
     $('q').value=lxxName(p.book,p.ref);
     let h=`<div class="verse lxxverse">${englishWords(english,displayOrder,d.englishUnavailable)}<div class="vref" data-lxx-action="chapter">${esc(lxxName(p.book,p.ref))}</div>`;
     if(english)h+=isDraft(d.english,p.ref)?`<div class="note">${draftLabel}</div>`:'<div class="note">English word renderings · Oleksii Vynokurov, bible.in.ua</div>';
@@ -72,8 +74,8 @@ window.createLXX=function(api){
     const id=++operation,p=split(k);if(!p)return;activate();api.closeSheet();busy();await ready();const d=await data(p.book);if(id!==operation)return;
     const ch=p.ref.split(':')[0],rows=d.verses.filter(v=>v[0].split(':')[0]===ch);if(!rows.length)throw Error('This chapter is not present in this Greek text.');
     current={book:p.book,ref:rows[0][0]};state('chapter',key(p.book,rows[0][0]));
-    if(!noPush)push({...current,chapter:true},'#lxx/'+p.book+'/'+encodeURIComponent(rows[0][0])+'/chapter');
-    $('out').innerHTML=`<div class="chap"><h2>${esc('LXX '+book(p.book).name+' '+ch)}</h2>`+rows.map(([r,t])=>{const a=matchingEnglish(d,r,t);return `<p data-lxx-book="${p.book}" data-lxx-ref="${r}"><sup>${esc(r.split(':')[1])}</sup>${esc(a?englishText(a,(d.english.orders||{})[r]):missingEnglish(d.englishUnavailable))}${a&&isDraft(d.english,r)?`<span class="sub" style="display:block">${draftLabel}</span>`:''}</p>`;}).join('')+'<div class="sub" style="margin-top:28px">Ellipses mark words without supplied English. Tap a verse for word study.</div></div><div class="seg"><a class="it" data-lxx-action="chapter-prev">Previous chapter</a><a class="it" data-lxx-action="chapter-next">Next chapter</a></div>';scrollTo(0,0);
+    if(!noPush)push({...current,chapter:true},route(p.book,rows[0][0])+'/chapter');
+    $('out').innerHTML=`<div class="chap"><h2>${esc(lxxName(p.book,rows[0][0]).split(':')[0])}</h2>`+rows.map(([r,t])=>{const a=matchingEnglish(d,r,t);return `<p data-lxx-book="${p.book}" data-lxx-ref="${r}"><sup>${esc(C.publicRef(p.book,r).ref.split(':')[1])}</sup>${esc(a?englishText(a,(d.english.orders||{})[r]):missingEnglish(d.englishUnavailable))}${a&&isDraft(d.english,r)?`<span class="sub" style="display:block">${draftLabel}</span>`:''}</p>`;}).join('')+'<div class="sub" style="margin-top:28px">Ellipses mark words without supplied English. Tap a verse for word study.</div></div><div class="seg"><a class="it" data-lxx-action="chapter-prev">Previous chapter</a><a class="it" data-lxx-action="chapter-next">Next chapter</a></div>';scrollTo(0,0);
   }
   async function moveChapter(direction){
     if(!current)return;const b=book(current.book),ch=current.ref.split(':')[0],i=b.chapters.indexOf(ch),next=b.chapters[i+direction];
@@ -82,10 +84,10 @@ window.createLXX=function(api){
   }
   function step(k,d){const p=split(k);const b=p&&loaded.get(p.book);if(!b)return null;const i=b.verses.findIndex(v=>v[0]===p.ref),v=b.verses[i+d];if(v)return key(p.book,v[0]);const bi=manifest.books.findIndex(b=>b.id===p.book),next=manifest.books[bi+d];return next?key(next.id,d>0?next.first:next.last):null;}
   async function move(d){if(!current)return;const next=step(key(current.book,current.ref),d);if(next)await show(next);}
-  async function books(){api.closeSheet();await ready();activate();api.openSheet('<div class="st">Greek Old Testament · Rahlfs 1935</div><div class="grid bk">'+manifest.books.map(b=>`<a class="it" data-lxx-choose="${b.id}">${esc(b.name)}</a>`).join('')+'</div>','books');}
-  async function chapters(id){await ready();const b=book(id);api.openSheet(`<div class="st">${esc(b.name)}</div><div class="grid">`+b.chapters.map(c=>`<a class="it" data-lxx-chapter="${id}" data-lxx-ch="${c}">${c==='0'?'Prologue':c}</a>`).join('')+'</div>','chapters');}
+  async function books(){api.closeSheet();await ready();activate();api.openSheet('<div class="st">Greek Old Testament · Rahlfs 1935</div><div class="grid bk">'+manifest.books.flatMap(b=>b.id==='2-esdras'?[{id:'ezra',name:'Ezra'},{id:'nehemiah',name:'Nehemiah'}]:[b]).map(b=>`<a class="it" data-lxx-choose="${b.id}">${esc(b.name)}</a>`).join('')+'</div>','books');}
+  async function chapters(id){await ready();const b=id==='ezra'?{id,name:'Ezra',chapters:Array.from({length:10},(_,i)=>i+1)}:id==='nehemiah'?{id,name:'Nehemiah',chapters:Array.from({length:13},(_,i)=>i+1)}:book(id);if(!b)return;api.openSheet(`<div class="st">${esc(b.name)}</div><div class="grid">`+b.chapters.map(c=>`<a class="it" data-lxx-chapter="${id}" data-lxx-ch="${c}">${c==='0'?'Prologue':c}</a>`).join('')+'</div>','chapters');}
   async function fromMT(ref){
-    await ready();if(!reverse)reverse=await get(manifest.mapping);const pairs=reverse[ref]||[];
+    await ready();if(!reverse)reverse=await get(manifest.mapping);const pairs=reversePairs(ref);
     if(!pairs.length){api.openSheet(`<div class="st">${esc(api.refName(ref))}</div><div class="row">No Greek counterpart is listed in the source mapping.</div><a class="it" data-lxx-action="books">Browse Greek books</a>`,'lxxmapping');return;}
     if(pairs.length===1)return show(key(...pairs[0]));
     api.openSheet(`<div class="st">Greek counterparts of ${esc(api.refName(ref))}</div>`+pairs.map(([b,r])=>refLink(b,r)).join(''),'lxxmapping');
@@ -158,7 +160,7 @@ window.createLXX=function(api){
       const details=(label,entries)=>'<details class="note"><summary>'+label+'</summary>'+entries.map(([w,n])=>`<div class="row">${esc(w)} · ${n}</div>`).join('')+'</details>';
       header+=details('Spelling forms',Object.entries(result.forms).sort((a,b)=>b[1]-a[1]));
       header+=details('Grammatical forms',Object.entries(result.parsing).sort((a,b)=>b[1]-a[1]).map(([p,n])=>[expandParsing(p),n]));
-      header+=details('Occurrences by book',Object.entries(result.bookCounts).map(([b,n])=>[book(b).name,n]));
+      header+=details('Occurrences by book',Object.entries(result.bookCounts).map(([b,n])=>[b==='ezra'?'Ezra':b==='nehemiah'?'Nehemiah':book(b).name,n]));
     }
     if(appliedBook)header+=`<div class="sub">Greek OT filter: ${esc(book(appliedBook).name)}</div>`;
     if(q.terms.some(t=>t[0]==='morph'||t[0]==='pos')&&searchScope!=='ot')header+='<div class="note">Grammar filters apply to Greek OT data; Greek NT grammar search is not available here.</div>';
@@ -174,10 +176,15 @@ window.createLXX=function(api){
   }
   async function gaps(noPush){
     const id=++operation;current=null;activate();api.closeSheet();busy('Opening dictionary coverage…');
-    await ready();const report=await get(plus.coverage);if(id!==operation)return;
+    await ready();const counts=new Map();let wordCount=0;
+    for(const b of manifest.books){const d=await get(b.file);if(id!==operation)return;
+      for(const [ref,tokens] of d.verses){if(!C.canonicalVerse(b.id,ref))continue;
+        for(const t of tokens){const lemma=lex.lemmas[t[1]];if(lemma&&!lemma.entries.length){counts.set(lemma.lemma,(counts.get(lemma.lemma)||0)+1);wordCount++;}}
+      }
+    }
     state('phrase');if(!noPush)push({gaps:true},'#lxx/gaps');$('q').value='';
-    gapResults={rows:Object.entries(report.remaining_lemmas).sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0])),shown:0};
-    $('out').innerHTML=`<div class="study"><div class="big">Unresolved Greek words</div><div class="stat">${report.counts.remaining_unmatched_lemmas.toLocaleString()} lemmas · ${report.counts.remaining_unmatched_word_records.toLocaleString()} word records</div><div class="note">No dictionary entry has been matched for these source lemmas. Tap a word to examine its Scripture occurrences. Counts include alternate texts separately. A missing match does not mean the Greek word has no known meaning.</div></div><div id="lxxgaps"></div><a class="link" id="lxxgapsmore" data-lxx-action="gaps-more">More words</a>`;
+    gapResults={rows:[...counts].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0])),shown:0};
+    $('out').innerHTML=`<div class="study"><div class="big">Unresolved Greek words</div><div class="stat">${counts.size.toLocaleString()} lemmas · ${wordCount.toLocaleString()} word records</div><div class="note">No dictionary entry has been matched for these source lemmas. Tap a word to examine its Scripture occurrences. Counts include alternate texts separately. A missing match does not mean the Greek word has no known meaning.</div></div><div id="lxxgaps"></div><a class="link" id="lxxgapsmore" data-lxx-action="gaps-more">More words</a>`;
     moreGaps();scrollTo(0,0);
   }
   function moreGaps(){
@@ -201,20 +208,22 @@ window.createLXX=function(api){
   }
   async function hebrewLinks(ref,index){
     const id=operation;api.closeSheet();await ready();await api.waitFor('il');if(!reverse)reverse=await get(manifest.mapping);
-    const rows=[];for(const [b,r] of reverse[ref]||[]){const d=await data(b);for(const x of d.extra.links[r]||[]){
+    const rows=[];for(const [b,r] of reversePairs(ref)){const d=await data(b);for(const x of d.extra.links[r]||[]){
       if(x[1]!==ref||x[2]!==index||!validLink(x))continue;
       const t=(d.byref.get(r)||[])[x[0]];if(t)rows.push(refLink(b,r,t[0]+' · '+name(b,r))+`<div class="sub">${esc(quality(x[3]))}</div>`);
     }}
     if(id!==operation)return;api.openSheet(`<div class="st">Greek counterparts · ${esc(api.refName(ref))}</div>`+rows.join('')+(rows.length?'':'<div class="row">No usable word link is supplied for this Hebrew word.</div>')+'<div class="note">Source word links, including automated alignments. A word link does not establish identical meaning.</div>','lxxlinks');
   }
-  async function sources(){await ready();api.openSheet(`<div class="st">Greek Old Testament · Rahlfs 1935</div><div class="row">${manifest.books.length} text files · ${manifest.counts.verses.toLocaleString()} verse records · ${manifest.counts.tokens.toLocaleString()} word records. Alternative texts have separate identities.</div><div class="row">Greek transcription and morphology: Seth Kushniryk / Open Scriptorium, derived from the Eliran Wong digital edition. Morphology includes automated and reviewed analysis; confidence is retained on every word.</div><a class="it" href="https://github.com/OpenScriptorium/lxx-morph" target="_blank" rel="noopener">Morphology source</a><div class="row">Dictionary: STEPBible TBESG, based on work at Tyndale House Cambridge. Glosses describe dictionary words; they are not verified contextual translations. Missing entries remain blank.</div><a class="it" href="https://github.com/STEPBible/STEPBible-Data" target="_blank" rel="noopener">Dictionary and mapping sources</a><div class="row">Verse mapping and word links: Open Scriptorium, incorporating STEPBible TVTMS. Word links retain their automated stability, convention-rule or source-reviewed status. Hebrew token positions were checked against Open Scriptures Hebrew Bible and this website.</div><div class="row">Additional dictionary headwords: STEPBible TIPNR name equivalents and LSJ9 / Francisco Riordan, CC BY 4.0. Name equivalents are not etymological meanings. Brenton English Septuagint (1851), public domain, is a companion edition.</div><div class="row">Enrichment: ${plus.counts.word_links.toLocaleString()} word links · ${plus.counts.source_reviewed_gloss_tokens.toLocaleString()} source-reviewed word glosses · ${plus.counts.remaining_unmatched_word_records.toLocaleString()} word records still lack a matched dictionary entry.</div><a class="it" href="data/lxx-plus/coverage.json" target="_blank">Enrichment coverage and source checks</a><a class="it" href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0 · data licence</a><a class="it" href="data/lxx/coverage.json" target="_blank">Coverage and unresolved dictionary entries</a><a class="it" href="LXX-SOURCES.md" target="_blank">Source revisions and conversion details</a>`,'lxxsources');}
-  async function englishSources(){await ready();api.openSheet('<div class="st">Greek Old Testament English coverage</div><div class="row">English search only covers the word renderings and drafts listed here. Some renderings have gaps. The other verses are still available by reference.</div>'+(englishManifest.unavailable?`<div class="row">${esc(missingEnglish(true))}</div>`:manifest.books.map(b=>{const source=englishManifest.books[b.id],counts=source?.counts||{},listed=counts.accepted_verses||0,total=counts.site_verses??b.verses,draft=counts.draft_verses||0;
-      return `<div class="row">${esc(b.name)} · ${listed?`${listed.toLocaleString()} with aligned English${Number.isInteger(total)?` · ${Math.max(0,total-listed).toLocaleString()} without`:''}${draft?` · ${draft.toLocaleString()} draft${draft===1?'':'s'} awaiting review`:''}`:'No aligned English yet'}</div>`+(source?.source_url?`<a class="it" href="${esc(source.source_url)}" target="_blank" rel="noopener">Source PDF</a>`:'')+(source?.coverage?`<a class="it" href="${esc(source.coverage)}" target="_blank">Matching and excluded passages</a>`:'');}).join(''))+'<div class="note">An ellipsis marks an English label missing in the source. The module is adapted by selecting matching passages and displaying their English word renderings.</div><a class="it" href="https://www.bible.in.ua/" target="_blank" rel="noopener">Oleksii Vynokurov · bible.in.ua</a><a class="it" href="https://creativecommons.org/licenses/by-nc/4.0/" target="_blank" rel="noopener">English module licence · CC BY-NC 4.0</a><a class="it" href="https://www.bible.in.ua/underl/SUPP/use_en.htm" target="_blank" rel="noopener">Source terms</a>','englishsources');}
+  async function sources(){await ready();api.openSheet(`<div class="st">Greek Old Testament · Rahlfs 1935</div><div class="row">${manifest.books.length} text files · ${manifest.counts.verses.toLocaleString()} verse records in the canonical Old Testament. Alternate forms of canonical books have separate identities.</div><div class="row">Greek transcription and morphology: Seth Kushniryk / Open Scriptorium, derived from the Eliran Wong digital edition. Morphology includes automated and reviewed analysis; confidence is retained on every word.</div><a class="it" href="https://github.com/OpenScriptorium/lxx-morph" target="_blank" rel="noopener">Morphology source</a><div class="row">Dictionary: STEPBible TBESG, based on work at Tyndale House Cambridge. Glosses describe dictionary words; they are not verified contextual translations. Missing entries remain blank.</div><a class="it" href="https://github.com/STEPBible/STEPBible-Data" target="_blank" rel="noopener">Dictionary and mapping sources</a><div class="row">Verse mapping and word links: Open Scriptorium, incorporating STEPBible TVTMS. Word links retain their automated stability, convention-rule or source-reviewed status. Hebrew token positions were checked against Open Scriptures Hebrew Bible and this website.</div><div class="row">Additional dictionary headwords: STEPBible TIPNR name equivalents and LSJ9 / Francisco Riordan, CC BY 4.0. Name equivalents are not etymological meanings. Brenton English Septuagint (1851), public domain, is a companion edition.</div><a class="it" href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0 · data licence</a><a class="it" href="LXX-SOURCES.md" target="_blank">Source revisions and conversion details</a>`,'lxxsources');}
+  async function englishSources(){await ready();
+    const filtered=new Map();await Promise.all(manifest.books.filter(b=>C.additions[b.id]&&englishManifest.books[b.id]).map(async b=>{const d=await data(b.id);let listed=0,draft=0;for(const [r,t] of d.verses){if(matchingEnglish(d,r,t)){listed++;if(isDraft(d.english,r))draft++;}}filtered.set(b.id,{listed,draft,unavailable:d.englishUnavailable});}));
+    api.openSheet('<div class="st">Greek Old Testament English coverage</div><div class="row">English search only covers the word renderings and drafts listed here. Some renderings have gaps. The other verses are still available by reference.</div>'+(englishManifest.unavailable?`<div class="row">${esc(missingEnglish(true))}</div>`:manifest.books.map(b=>{const source=englishManifest.books[b.id],counts=source?.counts||{},local=filtered.get(b.id),listed=local?.listed??(counts.accepted_verses||0),total=(counts.site_verses??b.verses)-(C.additions[b.id]||0),draft=local?.draft??(counts.draft_verses||0);
+      return `<div class="row">${esc(b.name)} · ${listed?`${listed.toLocaleString()} with aligned English${Number.isInteger(total)?` · ${Math.max(0,total-listed).toLocaleString()} without`:''}${draft?` · ${draft.toLocaleString()} draft${draft===1?'':'s'} awaiting review`:''}`:local?.unavailable?'LXX English data couldn’t load.':'No aligned English yet'}</div>`+(source?.source_url?`<a class="it" href="${esc(source.source_url)}" target="_blank" rel="noopener">Source PDF</a>`:'');}).join(''))+'<div class="note">An ellipsis marks an English label missing in the source. The module is adapted by selecting matching passages and displaying their English word renderings.</div><a class="it" href="https://www.bible.in.ua/" target="_blank" rel="noopener">Oleksii Vynokurov · bible.in.ua</a><a class="it" href="https://creativecommons.org/licenses/by-nc/4.0/" target="_blank" rel="noopener">English module licence · CC BY-NC 4.0</a><a class="it" href="https://www.bible.in.ua/underl/SUPP/use_en.htm" target="_blank" rel="noopener">Source terms</a>','englishsources');}
   async function download(){
     if(downloadBusy){api.toast('The Greek download is already running');return;}downloadBusy=true;api.closeSheet();
     try{if(typeof caches==='undefined')throw Error('Offline storage is unavailable. Open the website over HTTPS or check your browser storage settings.');
-      await ready();englishManifest=await get(ENGLISH_MANIFEST);const urls=[PACK_MANIFEST,PLUS_MANIFEST,ENGLISH_MANIFEST,'data/lxx/coverage.json',plus.coverage,manifest.lexicon,plus.dictionary,manifest.mapping,...manifest.books.map(b=>b.file),...Object.values(plus.books),...Object.values(englishManifest.books).flatMap(b=>[b.file,b.coverage])].filter(Boolean);
-      api.openSheet(`<div class="st">Download Greek Old Testament</div><div class="row">${((manifest.bytes+plus.bytes+Object.values(englishManifest.books).reduce((n,b)=>n+b.bytes,0))/1048576).toFixed(1)} MB compressed · Greek texts, dictionaries, word links, source English and Brenton English</div><div id="lxxdownload" class="row">Preparing…</div>`,'lxxdownload');
+      await ready();englishManifest=await get(ENGLISH_MANIFEST);const urls=[PACK_MANIFEST,PLUS_MANIFEST,ENGLISH_MANIFEST,manifest.lexicon,plus.dictionary,manifest.mapping,...manifest.books.map(b=>b.file),...manifest.books.map(b=>plus.books[b.id]),...manifest.books.map(b=>englishManifest.books[b.id]?.file)].filter(Boolean);
+      api.openSheet(`<div class="st">Download Greek Old Testament</div><div class="row">Canonical Greek texts, dictionaries, word links, source English and Brenton English</div><div id="lxxdownload" class="row">Preparing…</div>`,'lxxdownload');
       const cache=await caches.open(CACHE);let i=0,done=0;
       const task=async()=>{while(i<urls.length){const u=urls[i++];await get(u);done++;const el=$('lxxdownload');if(el)el.textContent=`${done} of ${urls.length} files verified`;}};
       await Promise.all([task(),task()]);for(const u of urls)if(!await cache.match(u))throw Error('The download could not be saved completely. Free some storage and try again.');
@@ -232,16 +241,19 @@ window.createLXX=function(api){
     if(navigator.canShare&&navigator.canShare({files:[f]})){await navigator.share({files:[f]}).catch(()=>{});}else{const url=URL.createObjectURL(blob);api.openSheet('<img id="lxxshare" alt="Greek verse image"><a class="it" id="lxxsave" download="septuagint-verse.png">Save picture</a>','share');$('lxxshare').src=url;$('lxxsave').href=url;setTimeout(()=>URL.revokeObjectURL(url),120000);}
   }
   async function render(q,noPush){
-    q=q.replace(/^lxx\s+/i,'').trim();await ready();
+    const explicit=/^lxx\s+/i.test(q);q=q.replace(/^lxx\s+/i,'').trim();await ready();
     const m=q.match(/^(.+?)\s+(\d+)(?::(\d+[a-z]*))?$/i);
-    if(m){const wanted=C.normal(m[1]);const matches=manifest.books.filter(b=>[b.id,b.name,b.prefix,...aliases(b.id)].some(n=>C.normal(n)===wanted));const b=matches[0];
-      if(b){const ref=m[2]+':'+(m[3]||'1');if(m[3])return show(key(b.id,ref),noPush);return chapter(key(b.id,ref),noPush);}}
+    if(m){const wanted=C.normal(m[1]);
+      if(['ezra','neh','nehemiah'].includes(wanted)){const p=C.internalRef(wanted==='ezra'?'ezra':'nehemiah',m[2]+':'+(m[3]||'1'));if(!p)throw Error('That reference is not in the selected book.');return m[3]?show(key(p.book,p.ref),noPush):chapter(key(p.book,p.ref),noPush);}
+      const matches=manifest.books.filter(b=>[b.id,b.name,b.prefix,...aliases(b.id)].some(n=>C.normal(n)===wanted));const b=matches.find(b=>b.id!=='2-esdras');
+      if(b){const p=C.internalRef(b.id,m[2]+':'+(m[3]||'1'));if(m[3])return show(key(p.book,p.ref),noPush);return chapter(key(p.book,p.ref),noPush);}
+      if(explicit&&m[3])throw Error('That reference is not part of the canonical Greek Old Testament.');}
     return search(q,noPush);
   }
   function aliases(id){return {'joshua-vaticanus-b':['Joshua','Josh'],'judges':['Judges','Judg'],'esther-greek':['Esther','Esth'],'psalms-lxx':['Psalms','Psalm','Ps'],'job-lxx':['Job'],'jeremiah-lxx':['Jeremiah','Jer'],'daniel':['Daniel','Dan'],'song-of-solomon':['Song of Songs','Song'],'1-samuel':['1Sam'],'2-samuel':['2Sam'],'1-kings':['1Kgs'],'2-kings':['2Kgs'],'1-chronicles':['1Chr'],'2-chronicles':['2Chr']}[id]||[];}
   function restore(){const hash=location.hash.slice(1);if(!hash.startsWith('lxx/'))return false;
     activate();const parts=hash.split('/');if(parts[1]==='gaps')run(()=>gaps(true));else if(parts[1]==='search')run(()=>search(decodeURIComponent(parts.slice(2).join('/')),true,!!(history.state&&history.state.lxx&&history.state.lxx.study)));
-    else if(parts[2])run(()=>parts[3]==='chapter'?chapter(key(parts[1],decodeURIComponent(parts[2])),true):show(key(parts[1],decodeURIComponent(parts[2])),true));return true;}
+    else if(parts[2])run(()=>{const p=C.internalRef(parts[1],decodeURIComponent(parts[2]));if(!p||!C.canonicalVerse(p.book,p.ref))throw Error('That reference is not part of the canonical Greek Old Testament.');const canonicalUrl=route(p.book,p.ref)+(parts[3]==='chapter'?'/chapter':'');if(location.hash!==canonicalUrl)push({...p,chapter:parts[3]==='chapter'},canonicalUrl,true);return parts[3]==='chapter'?chapter(key(p.book,p.ref),true):show(key(p.book,p.ref),true);});return true;}
   // Capture extension controls before the original app's gesture/click handlers.
   document.addEventListener('keydown',e=>{const a=e.target.closest('[data-lxx-result-word],[data-lxx-word]');if(a&&(e.key==='Enter'||e.key===' ')){e.preventDefault();a.click();}},true);
   document.addEventListener('click',e=>{
@@ -253,7 +265,7 @@ window.createLXX=function(api){
         await show(key(row.book,row.ref));return word(i);}
       if(a.dataset.lxxBook)return show(key(a.dataset.lxxBook,a.dataset.lxxRef));
       if(a.dataset.lxxChoose)return chapters(a.dataset.lxxChoose);
-      if(a.dataset.lxxChapter)return chapter(key(a.dataset.lxxChapter,a.dataset.lxxCh+':1'));
+      if(a.dataset.lxxChapter){const p=C.internalRef(a.dataset.lxxChapter,a.dataset.lxxCh+':1');return p&&chapter(key(p.book,p.ref));}
       if(a.dataset.lxxMode){mode=a.dataset.lxxMode;save();api.closeSheet();return current?show(key(current.book,current.ref),true):undefined;}
       if(a.dataset.lxxWord!==undefined)return word(+a.dataset.lxxWord);
       if(a.dataset.lxxLemma)return search('lemma:'+a.dataset.lxxLemma,false,true);

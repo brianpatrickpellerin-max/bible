@@ -11,7 +11,7 @@ async function get(url){
   return JSON.parse(text);
 }
 async function init(){
-  manifest=await get(PACK_MANIFEST);lex=await get(manifest.lexicon);
+  manifest=LXXCore.canonicalManifest(await get(PACK_MANIFEST));lex=await get(manifest.lexicon);
   const plus=await get(PLUS_MANIFEST);
   if(plus.base_lexicon!==manifest.lexicon)throw Error('Greek dictionary versions do not match. Reload while online.');
   LXXCore.supplement(lex,await get(plus.dictionary));
@@ -34,13 +34,14 @@ onmessage=async e=>{
       if(en){try{if(en.base_file!==b.file)throw Error('English source and Greek text versions differ.');english=englishBooks.get(en.file)||await get(en.file);if(english.base_file!==b.file)throw Error('English source and Greek text versions differ.');englishBooks.set(en.file,english);}catch(e){english=null;englishCoverage.failedBooks++;}}
       if(id!==latest)return;
       for(const [ref,tokens] of d.verses){
+        if(!LXXCore.canonicalVerse(b.id,ref))continue;
         const candidate=english&&english.verses[ref];
         const labels=candidate&&candidate.length===tokens.length&&candidate.some(x=>x[1])&&candidate.every((x,i)=>LXXCore.surfaceKey(x[0])===LXXCore.surfaceKey(tokens[i][0]))?candidate:null;
         const draft=!!labels&&(english.kind==='assistant-draft'||(english.draft_refs||[]).includes(ref));
         if(sourceEnglish){if(!labels)continue;englishCoverage.searchable++;if(labels.some(x=>!x[1]))englishCoverage.partial++;if(draft)englishCoverage.draft++;}
         const order=labels&&LXXCore.validOrder((english.orders||{})[ref],tokens.length);
         const hit=LXXCore.matches(tokens,q,lex,sourceEnglish?labels.map(x=>x[1]):null,order);if(hit){const englishWords=labels?labels.map(x=>x[1]||''):[];rows.push({book:b.id,ref,englishWords,displayOrder:order,englishUnavailable:englishCoverage.missingManifest||!!en&&!english,draft,english:englishWords.join(' '),hits:hit.length});occurrences+=hit.length;
-        if(q.terms.length)for(const i of hit){const t=tokens[i];forms[t[0]]=(forms[t[0]]||0)+1;const p=lex.morphs[t[2]];parsing[p]=(parsing[p]||0)+1;bookCounts[b.id]=(bookCounts[b.id]||0)+1;}}}
+        if(q.terms.length)for(const i of hit){const t=tokens[i];forms[t[0]]=(forms[t[0]]||0)+1;const p=lex.morphs[t[2]];parsing[p]=(parsing[p]||0)+1;const displayBook=LXXCore.publicRef(b.id,ref).book;bookCounts[displayBook]=(bookCounts[displayBook]||0)+1;}}}
       postMessage({type:'progress',id,done:k+1,total:selected.length});
       await new Promise(r=>setTimeout(r,0));if(id!==latest)return;
     }

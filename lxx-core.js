@@ -45,6 +45,41 @@
   }
   const hebrew=s=>String(s||'').replace(/[^א-ת]/g,'');
   const surfaceKey=s=>String(s||'').normalize('NFC').toLowerCase().replace(/ς/g,'σ').replace(/[^\p{L}\p{M}]/gu,'');
-  const api={fold,words,normal,query,strong,matches,supplement,hebrew,surfaceKey,validOrder};root.LXXCore=api;
+
+  // 39-book OT. Source key 2-esdras is the canonical combined Ezra–Nehemiah.
+  const canon=new Set('genesis exodus leviticus numbers deuteronomy joshua-vaticanus-b joshua judges judges-vaticanus-b ruth 1-samuel 2-samuel 1-kings 2-kings 1-chronicles 2-chronicles 2-esdras esther-greek psalms-lxx proverbs ecclesiastes song-of-solomon job-lxx hosea amos micah joel obadiah jonah nahum habakkuk zephaniah haggai zechariah malachi isaiah jeremiah-lxx lamentations ezekiel daniel daniel-theodotion'.split(' '));
+  const additions={'psalms-lxx':7,'esther-greek':88,daniel:67,'daniel-theodotion':67};
+  function canonicalVerse(book,ref){
+    if(!canon.has(book))return false;
+    const m=String(ref||'').match(/^(\d+):(\d+)([a-z]*)$/i);if(!m)return false;
+    const ch=+m[1],v=+m[2];
+    if(book==='psalms-lxx')return ch<=150;
+    if(book==='esther-greek')return !m[3]||ref==='1:1s'; // counterpart of Hebrew Esther 1:1
+    if(book==='daniel'||book==='daniel-theodotion')return ch<=12&&(ch!==3||v<24||v>90);
+    return true;
+  }
+  function canonicalManifest(manifest){
+    const books=manifest.books.filter(b=>canon.has(b.id)).map(b=>{
+      if(b.id==='2-esdras')return {...b,name:'Ezra–Nehemiah',prefix:'Ezra–Nehemiah'};
+      if(b.id==='esther-greek')return {...b,prefix:'Esth',first:'1:1s',last:'10:3'};
+      if(b.id==='psalms-lxx')return {...b,chapters:b.chapters.filter(ch=>+ch<=150),last:'150:6'};
+      return b;
+    });
+    return {...manifest,books,counts:{...manifest.counts,verses:books.reduce((n,b)=>n+Math.max(0,(b.verses||0)-(additions[b.id]||0)),0)}};
+  }
+  function publicRef(book,ref){
+    if(book==='esther-greek'&&ref==='1:1s')return {book,ref:'1:1'};
+    if(book!=='2-esdras')return {book,ref};
+    const [ch,v]=ref.split(':');
+    return +ch>10?{book:'nehemiah',ref:(+ch-10)+':'+v}:{book:'ezra',ref};
+  }
+  function internalRef(book,ref){
+    if(book==='esther-greek'&&ref==='1:1')return {book,ref:'1:1s'};
+    if(book!=='ezra'&&book!=='nehemiah')return {book,ref};
+    const [ch,v]=String(ref||'').split(':');
+    return /^\d+$/.test(ch)&&/^\d+[a-z]*$/i.test(v||'')&&+ch>=1&&+ch<=(book==='ezra'?10:13)
+      ?{book:'2-esdras',ref:(+ch+(book==='ezra'?0:10))+':'+v}:null;
+  }
+  const api={canonicalVerse,canonicalManifest,publicRef,internalRef,additions,fold,words,normal,query,strong,matches,supplement,hebrew,surfaceKey,validOrder};root.LXXCore=api;
   if(typeof module!=='undefined')module.exports=api;
 })(typeof self!=='undefined'?self:globalThis);
